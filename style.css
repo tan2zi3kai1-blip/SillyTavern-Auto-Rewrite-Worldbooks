@@ -1830,6 +1830,22 @@ button.auto-rewrite-select-btn:not(:disabled):active { transform: scale(.985); }
 .auto-rewrite-preset-field > span { display: flex; align-items: center; gap: 7px; font-size: .84em; font-weight: 600; }
 .auto-rewrite-preset-field > span i { color: var(--ar-accent-icon); }
 .auto-rewrite-preset-field .auto-rewrite-select-btn { min-width: 0; width: 100%; min-height: 38px; }
+.auto-rewrite-books [data-worldbook-search] {
+    box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; margin: 0; padding: 6px 10px;
+    border: 1px solid var(--ar-accent-line); border-radius: 8px; color: inherit; background: var(--ar-surface-subtle);
+}
+.auto-rewrite-book-actions { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: .84em; }
+.auto-rewrite-book-actions button { min-height: 40px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.auto-rewrite-book-actions button:disabled { opacity: .48; cursor: default; }
+.auto-rewrite-books [data-worldbooks] { max-height: 180px; overflow-y: auto; font-size: .9em; }
+.auto-rewrite-books [data-worldbooks] label {
+    display: flex; align-items: center; gap: 9px; min-height: 44px; margin: 0; padding: 0 6px;
+    border-radius: 6px; cursor: pointer;
+}
+.auto-rewrite-books label:has(input:checked) { background: var(--ar-accent-soft); }
+.auto-rewrite-books [data-worldbooks] input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--ar-accent-deep); }
+.auto-rewrite-books label span { flex: 1; overflow-wrap: anywhere; }
+.auto-rewrite-books label small { opacity: .75; }
 @container (max-width: 360px) {
     .auto-rewrite-preset-grid { grid-template-columns: minmax(0, 1fr); }
 }

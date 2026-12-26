@@ -242,7 +242,70 @@ function setDropdownButton(btn, items, value) {
     btn.dataset.value = value;
 }
 
-export function createRewriteUI({ getSettings, getView, onVersions, getRouting, onRoute, onRefreshModels, onMainProfile, onMainModel, onRefreshMainModels, onAuto, onQuickChange, onLibraryChange, onRewrite, onJump, onMutation }) {
+function worldbookPicker(root, getWorldbooks, getSettings, onRoute) {
+    const search = root.querySelector('[data-worldbook-search]');
+    const list = root.querySelector('[data-worldbooks]');
+    const count = root.querySelector('[data-worldbook-count]');
+    const clear = root.querySelector('[data-worldbook-clear]');
+    let previous;
+    function update() {
+        const selected = new Set(getSettings().rewriteWorldbooks);
+        const { available, attached } = getWorldbooks();
+        const query = search.value.trim().toLowerCase();
+        const key = JSON.stringify([[...available], [...attached], [...selected], query]);
+        if (key === previous) return;
+        previous = key;
+        const names = new Set([...available, ...selected]);
+        const rows = [];
+        const scroll = list.scrollTop;
+        const focus = list.contains(document.activeElement) ? document.activeElement.value : null;
+        let nextFocus;
+        let active = 0;
+        for (const name of names) {
+            const checked = selected.has(name);
+            const status = !available.has(name) ? '已失效' : attached.has(name) ? '已挂载' : '';
+            if (checked && !status) active++;
+            if (!name.toLowerCase().includes(query)) continue;
+            const row = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.value = name;
+            input.checked = checked;
+            input.disabled = Boolean(status) && !checked;
+            if (name === focus) nextFocus = input;
+            const title = document.createElement('span');
+            title.textContent = name;
+            row.append(input, title);
+            if (status) {
+                const note = document.createElement('small');
+                note.textContent = status;
+                row.append(note);
+            }
+            rows.push(row);
+        }
+        count.textContent = `已选 ${selected.size} 本` + (active < selected.size ? ` · 跳过 ${selected.size - active} 本` : '');
+        clear.disabled = !selected.size;
+        list.replaceChildren(...(rows.length ? rows : [query ? '没有匹配的世界书' : '暂无世界书']));
+        list.scrollTop = scroll;
+        nextFocus?.focus({ preventScroll: true });
+    }
+    search.addEventListener('input', () => { list.scrollTop = 0; update(); });
+    list.addEventListener('change', ({ target }) => {
+        const selected = new Set(getSettings().rewriteWorldbooks);
+        if (target.checked) selected.add(target.value);
+        else selected.delete(target.value);
+        onRoute({ rewriteWorldbooks: [...selected] });
+        update();
+    });
+    clear.addEventListener('click', () => {
+        onRoute({ rewriteWorldbooks: [] });
+        search.value = '';
+        update();
+    });
+    return update;
+}
+
+export function createRewriteUI({ getSettings, getView, getWorldbooks, onVersions, getRouting, onRoute, onRefreshModels, onMainProfile, onMainModel, onRefreshMainModels, onAuto, onQuickChange, onLibraryChange, onRewrite, onJump, onMutation }) {
     let settingsLauncher, settingsEntry, bar, dialog, observer, chatResizeObserver, frame, poll, clock, shown, wasBusy = false;
     const ensureBarVisible = (forceBottom = false) => {
         if (!bar?.isConnected || bar.hidden) return;
@@ -271,6 +334,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
     let inlineNetworkLabel;
     let disposed = false;
     const forms = new Set();
+    const worldbookPickers = new WeakMap();
     const requests = new Map();
     let formSequence = 0;
     const menu = createFloatingMenu();
@@ -329,6 +393,15 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
                 </div>
             </section>
             <div data-feedback-library-placeholder></div>
+            <section class="auto-rewrite-preset-card auto-rewrite-books" aria-label="重写时附加世界书">
+                <h4>重写时附加世界书</h4>
+                <input type="search" data-worldbook-search aria-label="搜索世界书" placeholder="搜索世界书" autocomplete="off">
+                <div class="auto-rewrite-book-actions">
+                    <span data-worldbook-count aria-live="polite"></span>
+                    <button type="button" data-worldbook-clear>清空全部</button>
+                </div>
+                <div data-worldbooks></div>
+            </section>
             <details open class="auto-rewrite-model-card" aria-label="模型与 API 设置">
                 <summary class="auto-rewrite-disclosure"><b>模型设置</b><span data-route-summary></span></summary>
                 <div class="auto-rewrite-route-group" data-group="main">
@@ -351,6 +424,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
             <p class="auto-rewrite-status" data-status role="status"></p>`;
         root.querySelector('[data-auto]').addEventListener('change', event => { onAuto(event.target.checked); sync(); refresh(); });
         root.querySelector('[data-feedback-library-placeholder]').replaceWith(library.summary());
+        worldbookPickers.set(root, worldbookPicker(root, getWorldbooks, getSettings, onRoute));
 
         const openBtnMenu = (btn, onPick, box = btn, opts = {}) => {
             if (btn.disabled) return;
@@ -454,6 +528,7 @@ export function createRewriteUI({ getSettings, getView, onVersions, getRouting, 
         for (const root of forms) {
             const seq = root.dataset.formId;
             root.querySelector('[data-auto]').checked = settings.auto;
+            worldbookPickers.get(root)();
 
             const names = Array.from(document.querySelectorAll('#settings_preset_openai option'), option => option.text);
             for (const btn of root.querySelectorAll('[data-round-preset]')) {

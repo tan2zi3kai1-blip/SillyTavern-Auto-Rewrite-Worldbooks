@@ -3,6 +3,7 @@ import { getContext } from '../../../extensions.js';
 import { SWIPE_STATE } from '../../../constants.js';
 import { hasPendingFileAttachment } from '../../../chats.js';
 import { getRegexedString, regex_placement } from '../../regex/engine.js';
+import * as worldInfo from '../../../world-info.js';
 import { createRewriteUI } from './ui.js';
 import { createModelRouting } from './model-routing.js';
 import { normalizeEntry, ensureFeedbackLibrary, composedFeedback, rebindCharacter } from './feedback-library.js';
@@ -271,6 +272,12 @@ function settings() {
     }
     if (typeof all[KEY].profileId !== 'string') all[KEY].profileId = '';
     if (typeof all[KEY].model !== 'string') all[KEY].model = '';
+    const names = all[KEY].rewriteWorldbooks;
+    if (!Array.isArray(names)) all[KEY].rewriteWorldbooks = [];
+    else if (names.some(name => typeof name !== 'string' || !name.trim()) || new Set(names).size !== names.length) {
+        all[KEY].rewriteWorldbooks = [...new Set(names.filter(name => typeof name === 'string' && name.trim()))];
+        changed = true;
+    }
     if (ensureFeedbackLibrary(all[KEY], all[KEY].feedback === DEFAULT_FEEDBACK ? DEFAULT_FEEDBACK_NAME : undefined)) changed = true;
     if (all[KEY].bundledFeedbackVersion !== 2) {
         const entries = all[KEY].feedbackEntries;
@@ -294,6 +301,71 @@ function settings() {
 
 function chatKey(ctx = getContext()) {
     return `${ctx.groupId ?? ''}|${ctx.characterId ?? ''}|${ctx.getCurrentChatId() ?? ''}`;
+}
+
+function worldbookCatalog() {
+    const ctx = getContext();
+    const character = !ctx.groupId && ctx.characterId != null ? ctx.characters?.[ctx.characterId] : null;
+    const filename = character?.avatar?.replace(/\.[^.]+$/, '');
+    const extra = filename && worldInfo.world_info?.charLore?.find(item => item.name === filename)?.extraBooks;
+    const attached = new Set([
+        ...(worldInfo.selected_world_info ?? []), ctx.chatMetadata?.world_info,
+        ctx.powerUserSettings?.persona_description_lorebook, character?.data?.extensions?.world,
+        ...(Array.isArray(extra) ? extra : []),
+    ]);
+    return { available: new Set(worldInfo.world_names ?? []), attached };
+}
+
+async function loadRewriteWorldbooks(names, job) {
+    let catalog = worldbookCatalog();
+    const eligible = name => catalog.available.has(name) && !catalog.attached.has(name);
+    const loaded = new Map();
+    if (!getContext().eventTypes.WORLDINFO_ENTRIES_LOADED) {
+        if (names.some(eligible)) globalThis.toastr?.warning('当前酒馆缺少原生世界书扫描事件，已跳过额外世界书。');
+        return loaded;
+    }
+    const failed = [];
+    for (const name of names) {
+        if (!eligible(name)) continue;
+        let book;
+        try { book = await worldInfo.loadWorldInfo(name); }
+        catch { book = null; }
+        if (!sameJob(job) || !matches(job.attempt)) return loaded;
+        catalog = worldbookCatalog();
+        if (!eligible(name)) continue;
+        if (!book?.entries || typeof book.entries !== 'object') { failed.push(name); continue; }
+        const entries = Object.values(book.entries).filter(entry => entry?.uid != null && typeof entry.content === 'string');
+        if (entries.length) loaded.set(name, entries);
+    }
+    if (failed.length && sameJob(job)) {
+        globalThis.toastr?.warning(`本次重写已跳过读取失败的世界书「${failed.join('、')}」`, undefined, { escapeHtml: true });
+    }
+    return loaded;
+}
+
+function addRewriteWorldbooks(lore) {
+    const job = running;
+    if (!job?.worldbookScan) return;
+    job.worldbookScan = false;
+    if (!sameJob(job) || !job.generating || job.generationFinished || job.stopRequested || mvuBusy()) return;
+    if (!(job.inplace ? ownsInplace(job) : ownsTail(job))) return;
+    if (!Array.isArray(lore?.globalLore)) {
+        globalThis.toastr?.warning('世界书扫描接口不兼容，已跳过额外世界书。');
+        return;
+    }
+    const { available, attached } = worldbookCatalog();
+    for (const list of [lore.globalLore, lore.characterLore, lore.chatLore, lore.personaLore]) {
+        if (Array.isArray(list)) for (const entry of list) attached.add(entry?.world);
+    }
+    // SillyTavern sorts this same array and computes entry hashes after the event.
+    // Match getGlobalLore's property order and isolate mutations across tool passes.
+    for (const [world, entries] of job.worldbooks) {
+        if (!available.has(world) || attached.has(world)) continue;
+        for (const { uid, ...fields } of structuredClone(entries)) {
+            delete fields.world;
+            lore.globalLore.push({ uid, world, ...fields });
+        }
+    }
 }
 
 function isSingleChat(ctx) {
@@ -379,9 +451,10 @@ async function openVersions() {
             return;
         }
         if (!sameJob(job) || getContext().chat[job.index] !== job.source) return;
-        const swipes = job.original.swipes?.length ? [...job.original.swipes] : [job.original.mes];
+        const original = job.original ?? job.source;
+        const swipes = original.swipes?.length ? [...original.swipes] : [original.mes];
         swipes[job.attempt.swipeId] = job.attempt.text;
-        await openReadOnlySwipePicker(job.index, { ...job.original, swipes, swipe_id: job.attempt.swipeId }, { depth: 0 });
+        await openReadOnlySwipePicker(job.index, { ...original, swipes, swipe_id: job.attempt.swipeId }, { depth: 0 });
     } catch (error) {
         console.warn('[Auto Rewrite] Opening version history', error);
         globalThis.toastr?.warning('未能打开原生版本记录。');
@@ -549,18 +622,30 @@ ${quickText}`)
     const firstStarted = Date.parse(attempt.message.gen_started);
     const job = { id: `rewrite-${now.toString(36)}-${Math.random().toString(36).slice(2)}`,
         key: attempt.key, index: attempt.index, attempt, source: attempt.message,
-        original: structuredClone(attempt.message), prefix: ctx.chat.slice(0, attempt.index),
+        prefix: ctx.chat.slice(0, attempt.index),
         cancelled: false, generating: false, automatic, notice: notice ?? beginNotice(), quickUsedText: quickText,
         timing: { startedAt: automatic && Number.isFinite(firstStarted) ? Math.min(firstStarted, now) : now, rewriteStartedAt: now } };
     running = job;
     setStatus('正在准备重写');
     try {
+        const names = settings().rewriteWorldbooks;
+        if (names.length) {
+            job.worldbooks = await loadRewriteWorldbooks([...names], job);
+            // Do not stage MVU, swipes or temporary messages after losing the draft.
+            const current = getContext();
+            if (!sameJob(job) || !matches(attempt, current) || !isIdle(current) || composerBusy()
+                || !job.prefix.every((message, i) => current.chat[i] === message)) {
+                if (sameJob(job)) setStatus('聊天或输入状态已变化，已取消本次重写');
+                return;
+            }
+        }
+        job.original = structuredClone(job.source);
         prepareMvu(job);
         const instruction = feedback + (job.mvu?.active ? mvuFeedback : '');
         if (canRewriteInplace()) {
             await prepareInplace(job, instruction);
         } else {
-            const { message, index } = appendFeedback(ctx, instruction, job);
+            const { message, index } = appendFeedback(getContext(), instruction, job);
             job.feedback = message;
             resetMvuFeedback(job);
             markStaging(job);
@@ -667,7 +752,7 @@ export function enable() {
     scheduler = createBackgroundScheduler(drainQueue);
     globalThis[RUNTIME] = { disable };
     const { eventTypes: events } = getContext();
-    ui = createRewriteUI({ getSettings: settings, getView: view, onVersions: openVersions, onRewrite: manualRewrite, onJump: jump,
+    ui = createRewriteUI({ getSettings: settings, getView: view, getWorldbooks: worldbookCatalog, onVersions: openVersions, onRewrite: manualRewrite, onJump: jump,
         getRouting: () => routing.describe(settings()),
         onRoute: value => { Object.assign(settings(), value); getContext().saveSettingsDebounced(); },
         onRefreshModels: signal => routing.refreshModels({ ...settings() }, signal),
@@ -695,7 +780,9 @@ export function enable() {
         if (rebindCharacter(settings(), oldAvatar, newAvatar)) getContext().saveSettingsDebounced();
         ui?.sync(); ui?.refresh();
     });
+    subscribe(events.WORLDINFO_ENTRIES_LOADED, addRewriteWorldbooks);
     subscribe(events.GENERATION_STARTED, (type, options, dryRun) => {
+        if (running) running.worldbookScan = false;
         if (dryRun) return;
         // An MVU extra-model request belongs to the active turn, not a new
         // user generation that should take over or invalidate the rewrite.
@@ -707,11 +794,17 @@ export function enable() {
                 const toolContinuation = running.nativeStarted && type === 'normal' && ownsInplace(running)
                     && getContext().chat.slice(running.index + 1).some(m => Array.isArray(m.extra?.tool_invocations));
                 if (rootSwipe || toolContinuation) {
+                    running.worldbookScan = Boolean(running.worldbooks?.size);
                     running.replyReceived = false;
                     running.nativeStarted = true;
                     updateInplacePrompts(running, type);
                     return;
                 }
+            } else if (running.generating && !running.nativeStarted && type === 'normal'
+                && options?.automatic_trigger && ownsTail(running)) {
+                running.nativeStarted = true;
+                running.worldbookScan = Boolean(running.worldbooks?.size);
+                return;
             }
             // Another extension started a request while feedback events were firing.
             if (!running.generating || !options?.automatic_trigger) { running.cancelled = true; running.timing.finishedAt ??= Date.now(); setStatus('已由其他生成流程接管'); }
@@ -743,6 +836,7 @@ export function enable() {
         queue();
     });
     subscribe(events.GENERATION_ENDED, () => {
+        if (running) running.worldbookScan = false;
         if (!running) mvuReadyAt = Date.now() + 3100;
         ui?.refresh(); queue();
     });
